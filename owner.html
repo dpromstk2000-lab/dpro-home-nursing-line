@@ -19,6 +19,7 @@
   <style id="dpro-chat-b-support-style">[data-support-only]:not(.dpro-support-unlocked){display:none!important}</style>
 <style id="dpro-chat-b-guide-style">.dpro-chat-b-guide-link{position:fixed;right:12px;bottom:12px;z-index:9999;display:inline-flex;align-items:center;min-height:42px;padding:8px 13px;border:1px solid #cddbd6;border-radius:999px;background:#fff;color:#174b47;text-decoration:none;font-weight:850;box-shadow:0 8px 24px rgba(0,0,0,.12)}@media(max-width:700px){.dpro-chat-b-guide-link{bottom:72px}}</style>
 <link rel="stylesheet" href="nursing-owner-r1.css"><script defer src="nursing-owner-r1.js"></script>
+<link rel="stylesheet" href="nursing-office-r2.css"><script defer src="nursing-office-r2.js"></script>
 </head>
   <body>
     <a class="skip-link" href="#main">本文へ移動</a>
@@ -117,6 +118,7 @@
               <button type="button" role="tab" aria-selected="false" data-panel-target="reports-panel">家族報告承認</button>
               <button type="button" role="tab" aria-selected="false" data-panel-target="approval-panel">LINE連携承認</button>
               <button type="button" role="tab" aria-selected="false" data-panel-target="patient-panel">利用者検索</button>
+<button type="button" role="tab" aria-selected="false" data-panel-target="office-settings-panel">事業所設定</button>
 <a class="nursing-guide" href="demo-guide.html" target="_blank" rel="noopener">操作ガイド</a>
             </div>
 
@@ -572,6 +574,19 @@
                   </table>
                 </div>
               </section>
+<section class="panel" id="office-settings-panel" data-panel role="tabpanel" hidden>
+ <div class="section-heading"><div><p class="eyebrow">NURSING 事業所管理</p><h2>事業所設定</h2></div><button class="btn btn--secondary btn--small" type="button" id="office-refresh">設定を取得</button></div>
+ <p class="form-status form-status--info" id="office-status" role="status" aria-live="polite">設定を取得してください。</p>
+ <p class="note">家族報告・LINE連携の承認方式と認証、緊急・臨時訪問の既存ルールは変更しません。営業日設定は通常訪問に適用されます。</p>
+ <div id="office-data" hidden>
+ <form id="office-basic" class="form-card section"><h3>基本情報</h3><fieldset disabled><label>事業所名<input name="office_name" maxlength="160" required></label><label>所在地<input name="address" maxlength="300"></label><label>電話番号<input name="phone" type="tel" maxlength="40"></label><label>緊急連絡先<input name="emergency_phone" type="tel" maxlength="40"></label><button class="btn btn--primary" type="submit">基本情報を保存</button></fieldset></form>
+ <form id="office-hours" class="form-card section"><h3>営業時間・定休日</h3><fieldset disabled><div id="office-days"></div><button class="btn btn--primary" type="submit">営業時間を保存</button></fieldset></form>
+ <form id="office-closure" class="form-card section"><h3>臨時休業・短縮営業</h3><fieldset disabled><label>対象日<input name="date" type="date" required></label><label>区分<select name="type"><option value="closed">休業</option><option value="reduced_hours">短縮営業</option></select></label><div id="office-closure-times" hidden><label>開始<select name="open"></select></label><label>終了<select name="close"></select></label></div><label>理由<input name="reason" maxlength="300"></label><button class="btn btn--primary" type="submit">休業日を登録・更新</button></fieldset></form>
+ <div class="form-card section"><h3>今後の休業・短縮営業</h3><div id="office-closures"></div></div>
+ <div class="form-card section"><h3>保護・連携設定（参照）</h3><p id="office-protection"></p></div>
+ </div>
+</section>
+
             </div>
           </div>
         </div>

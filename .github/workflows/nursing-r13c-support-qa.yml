@@ -1,0 +1,98 @@
+name: NURSING R13C isolated operation support QA
+on:
+  push:
+    branches: [r13c-nursing-support]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'nursing-support*'
+      - 'owner-demo.html'
+      - 'nursing-demo-r1.js'
+      - '.github/workflows/nursing-r13c-support-qa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install browser and PDF tools
+        run: |
+          python -m pip install playwright==1.55.0 PyMuPDF
+          python -m playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Syntax and isolated browser QA (no deployment)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in nursing-support*.js nursing-demo-r1.js tutorial.js; do node --check "$f"; done
+          python -m http.server 8765 --bind 127.0.0.1 >/tmp/nursing-http.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..20}; do curl -fsS http://127.0.0.1:8765/owner-demo.html >/dev/null && break; sleep 1; done
+          python - <<'PYQA'
+          from playwright.sync_api import sync_playwright
+          import pathlib,json,fitz
+          base='http://127.0.0.1:8765/'; out=pathlib.Path('nursing-r13c-qa-output');out.mkdir(exist_ok=True);results=[];errors=[];blocked=[]
+          def check(name,fn):
+           try: fn();results.append([name,'PASS']);print('PASS',name,flush=True)
+           except Exception as e:results.append([name,'FAIL',str(e)[:350]]);print('FAIL',name,str(e)[:350],flush=True)
+          with sync_playwright() as p:
+           b=p.chromium.launch(args=['--no-sandbox']);ctx=b.new_context(viewport={'width':1440,'height':900});ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(base) and r.request.method=='GET' else (blocked.append((r.request.method,r.request.url)),r.abort()));ctx.on('page',lambda pg:pg.on('pageerror',lambda e:errors.append(str(e))))
+           pg=ctx.new_page();pg.set_default_timeout(8000)
+           for role,code,count in [('owner','1234',12),('staff','DEMO01',2),('family','FAMILY01',3),('public','PUBLIC01',2)]:
+            for width in [1440,768,390,320]:
+             def run():
+              pg.set_viewport_size({'width':width,'height':900 if width>650 else 720});pg.goto(base+'owner-demo.html?role='+role);pg.locator('#code').fill(code);pg.get_by_role('button',name='DEMOを開く').click();assert pg.locator('#app').is_visible();assert pg.locator('.n13-entry').count()==1;origin=pg.locator('#title').inner_text();pg.locator('#guideNav').click();assert pg.locator('.n13-card').count()==3;cols=pg.locator('.n13-grid').evaluate('(x)=>getComputedStyle(x).gridTemplateColumns.split(" ").length');assert cols==(1 if width<=650 else 3),cols
+              if role=='owner':pg.screenshot(path=str(out/f'popup-{width}.png'))
+              pg.keyboard.press('Escape');assert not pg.locator('#n13-support').is_visible();pg.locator('#guideNav').click()
+              if width==1440:
+               for color in ['blue','yellow']:
+                with ctx.expect_page(timeout=8000) as ev:pg.locator('.n13-'+color).click()
+                tab=ev.value;tab.wait_for_load_state();assert 'role='+role in tab.url;assert tab.locator('#role-title').inner_text();tab.locator('#close').click();tab.wait_for_event('close',timeout=3000) if not tab.is_closed() else None;pg.locator('#guideNav').click()
+              before=pg.evaluate('localStorage.getItem("dpro_nursing_isolated_r1_data")');pg.locator('.n13-green').click();assert pg.locator('.n13-tour').is_visible()
+              for i in range(count):
+               assert pg.locator('.n13-highlight').count()==1;assert pg.locator('.n13-highlight').is_visible();c=pg.locator('.n13-tour').bounding_box();assert c and c['x']>=0 and c['x']+c['width']<=width+1,(width,c);t=pg.locator('.n13-highlight').bounding_box();assert t and (c['x']+c['width']<=t['x']+1 or t['x']+t['width']<=c['x']+1 or c['y']+c['height']<=t['y']+1 or t['y']+t['height']<=c['y']+1),(width,c,t)
+               if i==0 and role=='owner':
+                pg.screenshot(path=str(out/f'tour-{width}.png'));handle=pg.locator('.n13-handle').bounding_box();pg.mouse.move(handle['x']+15,handle['y']+8);pg.mouse.down();pg.mouse.move(handle['x']+30,handle['y']+18,steps=3);pg.mouse.up();assert pg.locator('.n13-tour').is_visible()
+               pg.locator('.n13-tour').get_by_role('button',name='完了' if i==count-1 else '次へ',exact=True).click()
+              assert not pg.locator('.n13-tour').count();assert pg.locator('#title').inner_text()==origin;assert pg.evaluate('localStorage.getItem("dpro_nursing_isolated_r1_data")')==before
+             check(f'{role} {width}px popup/tour {count} steps',run)
+           for role in ['owner','ipad','staff','family','public']:
+            def docs():
+             pg.set_viewport_size({'width':1440,'height':900});pg.goto(base+'nursing-support-guide.html?role='+role);n=pg.locator('.topics button').count();assert n>0
+             for i in range(n):pg.locator('.topics button').nth(i).click();assert pg.locator('.topic-detail h2').inner_text()
+             pg.set_viewport_size({'width':320,'height':720});assert pg.locator('.doc-grid select').is_visible();pg.locator('.doc-grid select').select_option(str(n-1));pg.goto(base+'nursing-support-print.html?role='+role);pg.evaluate('window.print=()=>window.__prints=(window.__prints||0)+1')
+             for detail in [False,True]:
+              pg.get_by_role('button',name='詳細操作マニュアル（全業務）' if detail else 'かんたん操作マニュアル（A4・1枚）',exact=True).click();pg.get_by_role('button',name='印刷・PDF保存').click();assert pg.evaluate('window.__prints')==(2 if detail else 1);assert pg.locator('.topic').count()==n
+              path=out/f'{role}-{"detail" if detail else "simple"}.pdf';pg.pdf(path=str(path),prefer_css_page_size=True,print_background=True);pdf=fitz.open(path);assert all(abs(x.rect.width-595)<3 and abs(x.rect.height-842)<3 for x in pdf);assert len(pdf)==1 or detail,(role,len(pdf));assert all(len(x.get_text().strip())>20 for x in pdf);[x.get_pixmap(matrix=fitz.Matrix(1.2,1.2)).save(str(out/f'{role}-{detail}-{i+1}.png')) for i,x in enumerate(pdf)];print('PDF',role,detail,len(pdf),flush=True)
+            check(role+' guide + two print editions',docs)
+           demo_errors=list(errors);demo_blocked=list(blocked)
+           for f in ['owner.html','owner-ipad.html','staff.html','member.html','index.html','system-check.html']:
+            def real():
+             pg.set_viewport_size({'width':1440,'height':900});pg.goto(base+f);assert pg.locator('.n13-entry').count()==1;assert pg.locator('.dpro-tutorial-launcher').count()==0
+             if f=='owner.html':assert pg.locator('.side-menu .n13-entry').count()==1
+             else:
+              pg.locator('.n13-entry').click();assert pg.locator('.n13-card').count()==3
+              with ctx.expect_page(timeout=8000) as ev:pg.locator('.n13-green').click()
+              tab=ev.value;tab.wait_for_load_state();assert '/owner-demo.html?' in tab.url and tab.locator('#login').is_visible();tab.close()
+            check(f+' placement & safe link',real)
+           b.close()
+          print('PAGE ERRORS',errors,'BLOCKED',blocked,flush=True);(out/'qa.json').write_text(json.dumps({'results':results,'page_errors':errors,'blocked_requests':blocked},ensure_ascii=False,indent=2))
+          
+          if any(x[1]=='FAIL' for x in results) or demo_errors or demo_blocked: raise SystemExit(1)
+          PYQA
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nursing-r13c-qa-${{ github.sha }}
+          path: nursing-r13c-qa-output/
+          if-no-files-found: warn
+          retention-days: 14

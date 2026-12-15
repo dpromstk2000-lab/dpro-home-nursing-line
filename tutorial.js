@@ -102,7 +102,7 @@
     ui.handle.setAttribute("aria-label", "ガイドカードを移動。矢印キーでも移動できます");
     ui.body = create("div", "dpro-tutorial-body");
     ui.card.append(ui.handle, ui.body);
-    document.body.append(ui.backdrop, ui.highlight, ui.card, ui.launcher);
+    document.body.append(ui.backdrop, ui.highlight, ui.card);
 
     ui.launcher.addEventListener("click", () => {
       openGuideCenter();

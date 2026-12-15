@@ -23,7 +23,7 @@ jobs:
           python-version: '3.12'
       - name: Install browser and PDF tools
         run: |
-          python -m pip install playwright==1.55.0 PyMuPDF
+          python -m pip install playwright==1.55.0 PyMuPDF==1.26.7
           python -m playwright install --with-deps chromium
           sudo apt-get update -qq
           sudo apt-get install -y fonts-noto-cjk
@@ -37,12 +37,13 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           for i in {1..20}; do curl -fsS http://127.0.0.1:8765/owner-demo.html >/dev/null && break; sleep 1; done
           python - <<'PYQA'
-          from playwright.sync_api import sync_playwright
-          import pathlib,json,fitz
+          from playwright.sync_api import sync_playwright, expect
+          import pathlib,json,pymupdf,traceback
           base='http://127.0.0.1:8765/'; out=pathlib.Path('nursing-r13c-qa-output');out.mkdir(exist_ok=True);results=[];errors=[];blocked=[]
           def check(name,fn):
            try: fn();results.append([name,'PASS']);print('PASS',name,flush=True)
-           except Exception as e:results.append([name,'FAIL',str(e)[:350]]);print('FAIL',name,str(e)[:350],flush=True)
+           except Exception as e:
+            detail=traceback.format_exc();results.append([name,'FAIL',detail]);print('FAIL',name,detail,flush=True)
           with sync_playwright() as p:
            b=p.chromium.launch(args=['--no-sandbox']);ctx=b.new_context(viewport={'width':1440,'height':900});ctx.route('**/*',lambda r:r.continue_() if r.request.url.startswith(base) and r.request.method=='GET' else (blocked.append((r.request.method,r.request.url)),r.abort()));ctx.on('page',lambda pg:pg.on('pageerror',lambda e:errors.append(str(e))))
            pg=ctx.new_page();pg.set_default_timeout(8000)
@@ -64,19 +65,38 @@ jobs:
                pg.locator('.n13-tour').get_by_role('button',name='完了' if i==count-1 else '次へ',exact=True).click()
               assert not pg.locator('.n13-tour').count();assert pg.locator('#title').inner_text()==origin;assert pg.evaluate('localStorage.getItem("dpro_nursing_isolated_r1_data")')==before
              check(f'{role} {width}px popup/tour {count} steps',run)
-           for role in ['owner','ipad','staff','family','public']:
-            def docs():
-             pg.set_viewport_size({'width':1440,'height':900});pg.goto(base+'nursing-support-guide.html?role='+role);n=pg.locator('.topics button').count();assert n>0
-             for i in range(n):pg.locator('.topics button').nth(i).click();assert pg.locator('.topic-detail h2').inner_text()
-             pg.set_viewport_size({'width':320,'height':720});assert pg.locator('.doc-grid select').is_visible();pg.locator('.doc-grid select').select_option(str(n-1));pg.goto(base+'nursing-support-print.html?role='+role);pg.evaluate('window.print=()=>window.__prints=(window.__prints||0)+1')
-             for detail in [False,True]:
-              pg.get_by_role('button',name='詳細操作マニュアル（全業務）' if detail else 'かんたん操作マニュアル（A4・1枚）',exact=True).click();pg.get_by_role('button',name='印刷・PDF保存').click();assert pg.evaluate('window.__prints')==(2 if detail else 1);assert pg.locator('.topic').count()==n
-              path=out/f'{role}-{"detail" if detail else "simple"}.pdf';pg.pdf(path=str(path),prefer_css_page_size=True,print_background=True);pdf=fitz.open(path);assert all(abs(x.rect.width-595)<3 and abs(x.rect.height-842)<3 for x in pdf);assert len(pdf)==1 or detail,(role,len(pdf));assert all(len(x.get_text().strip())>20 for x in pdf);[x.get_pixmap(matrix=fitz.Matrix(1.2,1.2)).save(str(out/f'{role}-{detail}-{i+1}.png')) for i,x in enumerate(pdf)];print('PDF',role,detail,len(pdf),flush=True)
-            check(role+' guide + two print editions',docs)
+           for role,n in [('owner',11),('ipad',6),('staff',6),('family',5),('public',3)]:
+            def guide():
+             pg.emulate_media(media='screen');pg.set_viewport_size({'width':1440,'height':900});pg.goto(base+'nursing-support-guide.html?role='+role)
+             topics=pg.locator('.topics button');expect(topics).to_have_count(n);expect(topics.first).to_be_visible()
+             for i in range(n):
+              topic=topics.nth(i).inner_text();topics.nth(i).click();expect(pg.locator('.topic-detail h2')).to_have_text(topic.split('. ',1)[1]);expect(topics.nth(i)).to_have_attribute('aria-pressed','true')
+             pg.screenshot(path=str(out/f'{role}-guide-desktop.png'))
+             pg.set_viewport_size({'width':320,'height':720});mobile=pg.locator('.doc-grid select');expect(mobile).to_be_visible();expect(topics.first).to_be_hidden();expect(mobile.locator('option')).to_have_count(n)
+             mobile.select_option('0');expect(mobile).to_have_value('0');mobile.select_option(str(n-1));expect(mobile).to_have_value(str(n-1));expect(pg.locator('.topic-detail h2')).to_have_text(mobile.locator('option:checked').inner_text())
+             pg.screenshot(path=str(out/f'{role}-guide-mobile.png'))
+            check(role+' guide desktop/mobile',guide)
+            for detail in [False,True]:
+             def manual():
+              edition='detail' if detail else 'simple';label='詳細操作マニュアル（全業務）' if detail else 'かんたん操作マニュアル（A4・1枚）'
+              pg.emulate_media(media='screen');pg.set_viewport_size({'width':320,'height':720});pg.goto(base+'nursing-support-print.html?role='+role)
+              pg.evaluate('window.__prints=0;window.print=()=>{window.__prints+=1}')
+              pg.get_by_role('button',name=label,exact=True).click();expect(pg.locator('#document')).to_have_class('print-'+edition);expect(pg.locator('.topic')).to_have_count(n)
+              pg.get_by_role('button',name='印刷・PDF保存',exact=True).click();expect(pg.locator('#document h2')).to_have_text(label);assert pg.evaluate('window.__prints')==1, 'print callback must execute exactly once'
+              pg.screenshot(path=str(out/f'{role}-{edition}-mobile.png'))
+              pg.set_viewport_size({'width':1440,'height':900});pg.emulate_media(media='print');pg.evaluate('document.fonts.ready');expect(pg.locator('header')).to_be_hidden();expect(pg.locator('.topic').first).to_be_visible()
+              path=out/f'{role}-{edition}.pdf';pg.pdf(path=str(path),prefer_css_page_size=True,print_background=True);pg.emulate_media(media='screen')
+              with pymupdf.open(path) as pdf:
+               assert len(pdf)>0, 'empty PDF';assert all(abs(x.rect.width-595.28)<3 and abs(x.rect.height-841.89)<3 for x in pdf), [(x.rect.width,x.rect.height) for x in pdf]
+               assert len(pdf)==1 or detail,(role,edition,len(pdf));assert all(len(x.get_text().strip())>20 for x in pdf), 'blank or unreadable PDF page'
+               full=''.join(x.get_text() for x in pdf);assert 'DPRO' in full, 'missing document title'
+               for i,x in enumerate(pdf): x.get_pixmap(matrix=pymupdf.Matrix(1.2,1.2)).save(str(out/f'{role}-{edition}-{i+1}.png'))
+               print('PDF',role,edition,len(pdf),flush=True)
+             check(role+(' detailed print PDF' if detail else ' simple A4 print PDF'),manual)
            demo_errors=list(errors);demo_blocked=list(blocked)
            for f in ['owner.html','owner-ipad.html','staff.html','member.html','index.html','system-check.html']:
             def real():
-             pg.set_viewport_size({'width':1440,'height':900});pg.goto(base+f);assert pg.locator('.n13-entry').count()==1;assert pg.locator('.dpro-tutorial-launcher').count()==0
+             pg.emulate_media(media='screen');pg.set_viewport_size({'width':1440,'height':900});pg.goto(base+f);assert pg.locator('.n13-entry').count()==1;assert pg.locator('.dpro-tutorial-launcher').count()==0
              if f=='owner.html':assert pg.locator('.side-menu .n13-entry').count()==1
              else:
               pg.locator('.n13-entry').click();assert pg.locator('.n13-card').count()==3

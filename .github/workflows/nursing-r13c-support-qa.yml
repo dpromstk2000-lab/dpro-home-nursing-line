@@ -80,9 +80,10 @@ jobs:
              def manual():
               edition='detail' if detail else 'simple';label='詳細操作マニュアル（全業務）' if detail else 'かんたん操作マニュアル（A4・1枚）'
               pg.emulate_media(media='screen');pg.set_viewport_size({'width':320,'height':720});pg.goto(base+'nursing-support-print.html?role='+role)
-              pg.evaluate('window.__prints=0;window.print=()=>{window.__prints+=1}')
+              pg.evaluate('() => { window.__prints=0; window.print=()=>{window.__prints+=1}; }')
+              assert pg.evaluate('window.__prints')==0, 'print spy must start at zero'
               pg.get_by_role('button',name=label,exact=True).click();expect(pg.locator('#document')).to_have_class('print-'+edition);expect(pg.locator('.topic')).to_have_count(n)
-              pg.get_by_role('button',name='印刷・PDF保存',exact=True).click();expect(pg.locator('#document h2')).to_have_text(label);assert pg.evaluate('window.__prints')==1, 'print callback must execute exactly once'
+              pg.get_by_role('button',name='印刷・PDF保存',exact=True).click();expect(pg.locator('#document h2')).to_have_text(label);assert pg.evaluate('window.__prints')==1, f'print callback must execute exactly once; actual={pg.evaluate("window.__prints")}'
               pg.screenshot(path=str(out/f'{role}-{edition}-mobile.png'))
               pg.set_viewport_size({'width':1440,'height':900});pg.emulate_media(media='print');pg.evaluate('document.fonts.ready');expect(pg.locator('header')).to_be_hidden();expect(pg.locator('.topic').first).to_be_visible()
               path=out/f'{role}-{edition}.pdf';pg.pdf(path=str(path),prefer_css_page_size=True,print_background=True);pg.emulate_media(media='screen')

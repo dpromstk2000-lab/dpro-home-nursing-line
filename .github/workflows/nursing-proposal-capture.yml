@@ -1,0 +1,173 @@
+name: NURSING proposal isolated capture
+on:
+  push:
+    branches: [proposal-capture-nursing-20261216]
+    paths: ['.github/workflows/nursing-proposal-capture.yml']
+permissions:
+  contents: read
+concurrency:
+  group: nursing-proposal-capture-20261216
+  cancel-in-progress: false
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/proposal-capture-nursing-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout fixed source (read only)
+        uses: actions/checkout@v4
+        with:
+          ref: 17a8099a8cf5ae791156f1e6bf338fa41468ab01
+          persist-credentials: false
+          path: source
+          fetch-depth: 1
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare browser dependencies
+        run: |
+          python -m pip install playwright==1.55.0
+          python -m playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Verify fixed source and run isolated capture (GET allowlist)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C source rev-parse HEAD)" = '17a8099a8cf5ae791156f1e6bf338fa41468ab01'
+          for f in source/nursing-demo-r1.js source/nursing-support-r13c.js source/nursing-support-r13c-data.js; do node --check "$f"; done
+          python - <<'PYQA'
+          from playwright.sync_api import sync_playwright
+          from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+          from functools import partial
+          from threading import Thread
+          from pathlib import Path
+          from datetime import datetime, timezone, timedelta
+          import json, hashlib, os, struct, traceback, subprocess
+
+          src = Path('source').resolve()
+          out = Path('nursing-capture-output').resolve()
+          out.mkdir(exist_ok=True)
+          sha = '17a8099a8cf5ae791156f1e6bf338fa41468ab01'
+          assert subprocess.check_output(['git','-C',str(src),'rev-parse','HEAD'],text=True).strip() == sha
+          allowed = {x.name for x in src.iterdir() if x.is_file() and x.suffix in ('.html','.js','.css','.pdf','.png','.jpg','.webp','.svg','.json')}
+          class H(SimpleHTTPRequestHandler):
+              def log_message(self,*args): pass
+          server = ThreadingHTTPServer(('127.0.0.1',0),partial(H,directory=str(src)))
+          Thread(target=server.serve_forever,daemon=True).start()
+          base = f'http://127.0.0.1:{server.server_port}/'
+          shots, checks, errors, blocked = [], [], [], []
+          current = 'startup'
+          log = {'source_sha':sha,'workflow_sha':os.environ.get('GITHUB_SHA'),'branch':os.environ.get('GITHUB_REF_NAME'),'run_id':os.environ.get('GITHUB_RUN_ID'),'job':os.environ.get('GITHUB_JOB'),'runner':os.environ.get('RUNNER_OS'),'condition':'Unmodified fixed source; isolated DEMO and synthetic data only; local GET allowlist; non-GET and external blocked; no API/LINE/credentials; browser routing and CSP','screens':shots,'checks':checks,'page_errors':errors,'blocked_requests':blocked}
+
+          def flush():
+              (out/'capture_manifest.json').write_text(json.dumps(log,ensure_ascii=False,indent=2),encoding='utf-8')
+          def test(name,fn):
+              global current
+              current = name
+              try:
+                  result = fn()
+                  assert result is not False, name
+                  checks.append({'name':name,'result':'PASS'})
+                  print('PASS',name,flush=True)
+              except Exception:
+                  checks.append({'name':name,'result':'FAIL','detail':traceback.format_exc()})
+                  print('FAIL',name,flush=True)
+              finally: flush()
+
+          try:
+              with sync_playwright() as p:
+                  browser = p.chromium.launch(headless=True)
+                  log['browser_version']=browser.version
+                  ctx = browser.new_context(viewport={'width':1440,'height':1000},locale='ja-JP',timezone_id='Asia/Tokyo',service_workers='block',accept_downloads=False)
+                  from urllib.parse import urlsplit
+                  def route(r):
+                      u = urlsplit(r.request.url)
+                      name = u.path.lstrip('/')
+                      if r.request.method == 'GET' and r.request.url.startswith(base) and name in allowed:
+                          r.continue_()
+                      else:
+                          blocked.append({'test':current,'method':r.request.method,'url':r.request.url});r.abort()
+                  ctx.route('**/*',route)
+                  ctx.route_web_socket('**/*',lambda ws:(blocked.append({'test':current,'method':'WS','url':ws.url}),ws.close()))
+                  page = ctx.new_page()
+                  page.on('pageerror',lambda e:errors.append({'test':current,'error':str(e)}))
+                  page.on('dialog',lambda d:d.accept())
+                  page.set_default_timeout(6000)
+                  def shot(name,role,desc,pages,source='owner-demo.html / nursing-demo-r1.js / nursing-support-r13c.js'):
+                      page.wait_for_timeout(200)
+                      f=out/(name+'.png')
+                      page.screenshot(path=str(f),full_page=True,animations='disabled')
+                      b=f.read_bytes(); w,h=struct.unpack('>II',b[16:24])
+                      shots.append({'file':f.name,'role':role,'operation':desc,'source':source,'sha256':hashlib.sha256(b).hexdigest(),'dimensions':[w,h],'viewport':page.viewport_size,'captured_at':datetime.now(timezone.utc).isoformat(),'proposal_pages_R1':pages,'condition':'isolated DEMO, synthetic data; dedicated real role login/entry captures are unauthenticated' if source.startswith('owner-demo') else 'unmodified role entry only; unauthenticated; external calls blocked'})
+                  def login(role,section,code,width=1440,height=1000):
+                      page.set_viewport_size({'width':width,'height':height})
+                      page.goto(base+f'owner-demo.html?role={role}&section={section}',wait_until='load')
+                      page.locator('#code').fill(code);page.locator('#loginForm button').click()
+                      page.locator('#app').wait_for(state='visible')
+                  def nav(v): page.locator(f'#nav [data-view="{v}"]').click()
+                  def act(v): page.locator(f'#content [data-act="{v}"]').first.click()
+                  def content(): return page.locator('#content').inner_text()
+                  def owner(section): login('owner',section,'1234')
+                  def screen(section,name,desc,pg):
+                      owner(section);shot(name,'管理者',desc,pg)
+                  def owner_form(section,action,name,desc,pg):
+                      owner(section);act(action);page.locator('#edit').wait_for(state='visible');shot(name,'管理者',desc,pg);page.locator('#cancel').click()
+                  def login_test():
+                      page.goto(base+'owner-demo.html?role=owner&section=dashboard');shot('login','全役割','役割選択・認証入口',[33]);page.locator('#code').fill('0000');page.locator('#loginForm button').click();assert '正しくありません' in page.locator('#loginError').inner_text();login('owner','dashboard','1234');shot('dashboard','管理者','ダッシュボード',[9])
+                  test('demo login and invalid code',login_test)
+                  def calendar():
+                      owner('calendar');shot('calendar-week','管理者','週表示',[10]);page.locator('[data-mode=month]').click();shot('calendar-month','管理者','月表示',[10]);page.locator('[data-mode=day]').click();shot('calendar-day','管理者','日表示',[10])
+                  test('calendar day/week/month',calendar)
+                  def visits():
+                      owner('visits');shot('visits','管理者','訪問予定一覧',[11,12]);act('newVisit');shot('visit-new','管理者','架空訪問登録フォーム（独立DEMOは担当者1名）',[11]);page.locator('[name=date]').fill('2000-01-01');page.locator('#editForm button[type=submit]').click();assert '過去' in page.locator('#editError').inner_text();shot('visit-past-rejected','管理者','過去日時登録拒否',[12]);page.locator('#cancel').click()
+                  test('visit form and past date rejection',visits)
+                  def save_visit():
+                      owner('visits');act('newVisit');date=(datetime.now(timezone(timedelta(hours=9))).date()+timedelta(days=7));date+=timedelta(days=(7-date.weekday())%7);page.locator('[name=date]').fill(date.isoformat());page.locator('[name=time]').select_option('10:00');page.locator('[name=duration]').select_option('30');page.locator('#editForm button[type=submit]').click();assert '保存しました' in page.locator('#notice').inner_text();assert date.isoformat() in content();shot('visit-saved','管理者','架空予定保存後',[12]);owner('visits');assert date.isoformat() in content()
+                  test('visit save and reload (local only)',save_visit)
+                  def patients():
+                      owner('patients');page.locator('#search').fill('A');assert '架空利用者 B' not in page.locator('#patientResults').inner_text();shot('patients','管理者','利用者検索',[13])
+                  test('patient search',patients)
+                  for section,name,desc,pg in [('staff','staff-list','スタッフ一覧（独立DEMOは一覧のみ）',[14]),('reports','reports','承認待ち報告',[19,20]),('links','links','連携申請',[8]),('contacts','contacts','家族連絡',[22]),('handoffs','handoffs','内部申し送り',[18,23]),('instructions','instructions','指示書期限',[23]),('office','office','事業所設定全体',[24]),('check','check','隔離DEMO SYSTEM CHECK',[30])]:
+                      test(name,lambda s=section,n=name,d=desc,p=pg:screen(s,n,d,p))
+                  for act_name,name,desc in [('officeEdit','office-basic','基本情報編集'),('hoursEdit','office-hours','営業時間編集'),('closureAdd','office-closure','臨時休業・短縮営業')]:
+                      test(name,lambda a=act_name,n=name,d=desc:owner_form('office',a,n,d,[24]))
+                  def office_save():
+                      owner('office');act('officeEdit');page.locator('[name=name]').fill('DPRO訪問看護ステーション（架空QA）');page.locator('#editForm button[type=submit]').click();assert '架空QA' in content();owner('office');assert '架空QA' in content();shot('office-saved','管理者','架空基本設定保存・再読込',[24]);act('closureAdd');page.locator('[name=date]').fill('2000-01-01');page.locator('#editForm button[type=submit]').click();assert '過去' in page.locator('#editError').inner_text();page.locator('#cancel').click()
+                  test('office save/reload and past closure rejection',office_save)
+                  def ipad():
+                      login('owner','dashboard','1234',1024,768);shot('ipad','管理者iPad幅','共通独立DEMOの1024幅・専用本体ではない',[15])
+                  test('tablet viewport',ipad)
+                  def staff_flow():
+                      login('staff','staffvisits','DEMO01',390,844);assert '架空利用者 B' not in content();shot('staff-before','訪問スタッフ','担当訪問',[16]);act('start');assert '訪問中' in content();shot('staff-start','訪問スタッフ','訪問開始',[17]);act('end');assert '完了' in content();shot('staff-end','訪問スタッフ','訪問終了',[17]);act('report');assert '変更を保存' in page.locator('#notice').inner_text();shot('staff-report','訪問スタッフ','報告案提出後',[19]);nav('handoffs');shot('staff-handoffs','訪問スタッフ','内部申し送り閲覧',[18])
+                  test('staff assignment/start/end/report',staff_flow)
+                  def family_flow():
+                      login('family','family','FAMILY01',390,844);assert '架空の訪問完了報告（スタッフ提出）' not in content();shot('family-before','本人・家族','承認前の報告非表示',[20,21]);owner('reports');assert '架空の訪問完了報告（スタッフ提出）' in content();act('resolve');act('resolve');shot('reports-approved','管理者','架空報告承認後',[20]);login('family','family','FAMILY01',390,844);assert '架空の訪問完了報告（スタッフ提出）' in content();shot('family-after','本人・家族','承認済報告と予定',[21]);act('familyContact');shot('family-contact','本人・家族','架空変更相談送信後（端末内）',[22]);owner('contacts');assert '架空の訪問変更希望' in content();act('resolve');act('resolve');shot('contact-done','管理者','連絡対応完了',[22])
+                  test('family report approval and nonurgent contact flow',family_flow)
+                  def public_flow():
+                      login('public','inquiry','PUBLIC01',390,844);shot('public','新規相談','架空相談とLINE連携入口',[7,8]);act('publicContact');act('publicLink');shot('public-saved','新規相談','架空申請保存（外部送信なし）',[7]);owner('links');assert '架空のLINE連携申請' in content();shot('link-new','管理者','連携申請確認',[8]);act('resolve');act('resolve');assert '承認済み' in content();shot('link-done','管理者','架空連携承認',[8])
+                  test('consultation/LINE simulated request and approval',public_flow)
+                  def support():
+                      owner('dashboard');page.locator('#guideNav').click();shot('support','管理者','操作サポート3カード',[26]);assert 'チュートリアル' in page.locator('body').inner_text()
+                  test('operation support',support)
+                  for file,name,role,w,h,pg in [('owner.html','real-owner-entry','管理者PC',1440,1000,[9]),('owner-ipad.html','real-ipad-entry','管理者iPad',1024,768,[15]),('staff.html','real-staff-entry','訪問スタッフ',390,844,[16]),('member.html','real-family-entry','本人・家族',390,844,[21]),('index.html','real-public-entry','新規相談',390,844,[7]),('system-check.html','real-check-entry','SYSTEM CHECK',1440,1000,[30])]:
+                      def entry(f=file,n=name,r=role,w=w,h=h,pg=pg):
+                          page.set_viewport_size({'width':w,'height':h});page.goto(base+f,wait_until='load');shot(n,r,'本体入口・未認証・操作なし',pg,f)
+                      test(name,entry)
+                  browser.close()
+          except Exception:
+              checks.append({'name':'capture runtime','result':'FAIL','detail':traceback.format_exc()})
+          finally:
+              server.shutdown();flush()
+          print('screens',len(shots),'PASS',sum(x['result']=='PASS' for x in checks),'FAIL',sum(x['result']=='FAIL' for x in checks),'page_errors',len(errors),'blocked',len(blocked))
+          if not shots or any(x['result']=='FAIL' for x in checks) or errors: raise SystemExit(1)
+          PYQA
+      - name: Upload isolated evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nursing-proposal-capture-${{ github.sha }}
+          path: nursing-capture-output/
+          if-no-files-found: error
+          retention-days: 14
